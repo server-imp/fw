@@ -54,31 +54,55 @@ bool memory::hooks::D3D11::internalDisable()
 {
     _shuttingDown.store(true, std::memory_order_release);
 
-    if (_cbShutdown)
+    auto waitForInFlight = [](const std::atomic_uint32_t& counter, const char* name)
     {
-        _cbShutdown(this);
-    }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+        while (counter.load(std::memory_order_acquire) != 0 && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
 
-    if (_hkPresent->enabled())
+        if (counter.load(std::memory_order_acquire) != 0)
+        {
+            LOG_WARN("Timed out waiting for {} hook to finish", name);
+            return false;
+        }
+
+        return true;
+    };
+
+    bool drained = true;
+
+    if (_hkPresent && _hkPresent->enabled())
     {
         _hkPresent->disable();
-        while (_presentInFlight.load(std::memory_order_acquire) != 0)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
+        drained &= waitForInFlight(_presentInFlight, "D3D11Present");
     }
-    if (_hkResizeBuffers->enabled())
+    if (_hkResizeBuffers && _hkResizeBuffers->enabled())
     {
         _hkResizeBuffers->disable();
-        while (_resizeBuffersInFlight.load(std::memory_order_acquire) != 0)
+        drained &= waitForInFlight(_resizeBuffersInFlight, "D3D11ResizeBuffers");
+    }
+
+    if (_cbShutdown)
+    {
+        if (drained)
         {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            _cbShutdown(this);
+        }
+        else
+        {
+            LOG_WARN("Skipping D3D11 shutdown callback because a hook is still in flight");
         }
     }
 
-    destroyRenderTarget();
-    safeRelease(_pContext);
-    safeRelease(_pDevice);
+    if (drained)
+    {
+        destroyRenderTarget();
+        safeRelease(_pContext);
+        safeRelease(_pDevice);
+    }
+
     return true;
 }
 
