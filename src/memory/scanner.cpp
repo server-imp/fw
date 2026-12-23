@@ -1,4 +1,5 @@
 #include "scanner.hpp"
+#include <psapi.h>
 #include "../logger.hpp"
 #include "pattern.hpp"
 #include "util.hpp"
@@ -34,29 +35,86 @@ bool memory::Scanner::findPattern(const Range&                range,
     const uint8_t* start  = range.start().to_ptr<uint8_t*>();
     const size_t   stopAt = rangeSize - patternSize;
 
-    for (size_t i = 0; i <= stopAt; ++i)
+    // Find the longest contiguous run of fixed bytes and use it as an anchor.
+    // memchr is vectorized in the CRT, so this avoids touching every byte of the
+    // range in the common case where the anchor's first byte is uncommon.
+    size_t anchorOffset = 0;
+    size_t anchorLength = 0;
+    for (size_t i = 0; i < patternSize;)
     {
-        auto match = true;
-        for (size_t j = 0; j < patternSize; ++j)
+        if (!mask[i])
         {
-            if (!mask[j])
-            {
-                continue;
-            }
+            ++i;
+            continue;
+        }
 
-            if (start[i + j] != data[j])
+        const size_t runStart = i;
+        while (i < patternSize && mask[i])
+        {
+            ++i;
+        }
+
+        const size_t runLength = i - runStart;
+        if (runLength > anchorLength)
+        {
+            anchorOffset = runStart;
+            anchorLength = runLength;
+        }
+    }
+
+    if (anchorLength == 0)
+    {
+        // Pattern consists entirely of wildcards.
+        result = range.start();
+        LOG_DBG("Found pattern at {}", result.formatted());
+        return true;
+    }
+
+    const auto* searchBegin = start + anchorOffset;
+    const auto* searchEnd   = start + stopAt + anchorOffset + 1;
+
+    while (searchBegin < searchEnd)
+    {
+        const auto* hit = static_cast<const uint8_t*>(
+            std::memchr(searchBegin, data[anchorOffset], static_cast<size_t>(searchEnd - searchBegin)));
+        if (!hit)
+        {
+            break;
+        }
+
+        const size_t candidate = static_cast<size_t>(hit - start) - anchorOffset;
+
+        auto match = true;
+        if (anchorLength > 1 && std::memcmp(hit + 1, data.data() + anchorOffset + 1, anchorLength - 1) != 0)
+        {
+            match = false;
+        }
+
+        if (match)
+        {
+            for (size_t j = 0; j < patternSize; ++j)
             {
-                match = false;
-                break;
+                if (!mask[j])
+                {
+                    continue;
+                }
+
+                if (start[candidate + j] != data[j])
+                {
+                    match = false;
+                    break;
+                }
             }
         }
 
         if (match)
         {
-            result = range.start().add(static_cast<ptrdiff_t>(i));
+            result = range.start().add(static_cast<ptrdiff_t>(candidate));
             LOG_DBG("Found pattern at {}", result.formatted());
             return true;
         }
+
+        searchBegin = hit + 1;
     }
 
     LOG_DBG("Could not find pattern");

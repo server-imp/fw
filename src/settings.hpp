@@ -1,6 +1,7 @@
 #ifndef FW_SETTINGS_HPP
 #define FW_SETTINGS_HPP
 
+#include <nlohmann/json_fwd.hpp>
 #include "pch.hpp"
 
 namespace fw

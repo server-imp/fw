@@ -41,6 +41,30 @@ logging::Logger::Logger(const std::string&           name,
     _level    = level;
     _instance = this;
 
+    _flushThread = std::thread(
+        [this]()
+        {
+            std::unique_lock lock(_mutex);
+            while (!_flushStopping)
+            {
+                if (_flushCondition.wait_for(lock,
+                                             std::chrono::milliseconds(250),
+                                             [this]()
+                                             {
+                                                 return _flushStopping;
+                                             }))
+                {
+                    break;
+                }
+
+                if (_dirty)
+                {
+                    _file.flush();
+                    _dirty = false;
+                }
+            }
+        });
+
     if (console)
     {
         setConsole(true);
@@ -64,8 +88,19 @@ logging::Logger::~Logger()
         _instance = nullptr;
     }
 
+    {
+        std::lock_guard lock(_mutex);
+        _flushStopping = true;
+    }
+    _flushCondition.notify_all();
+    if (_flushThread.joinable())
+    {
+        _flushThread.join();
+    }
+
     setConsole(false);
 
+    _file.flush();
     _file.close();
 }
 
@@ -162,7 +197,15 @@ void logging::Logger::printLogEntry(const LogEntry& entry, const bool toFile)
     if (toFile)
     {
         _file << formatted.c_str();
-        _file.flush();
+        _dirty = true;
+
+        // Flush errors immediately so they survive a crash, but let normal logs
+        // buffer and be written periodically by the flush thread.
+        if (entry.level >= LogLevel::Error)
+        {
+            _file.flush();
+            _dirty = false;
+        }
     }
 
     WriteConsole(_hConsole, formatted.c_str(), formatted.size(), nullptr, nullptr);

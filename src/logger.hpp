@@ -1,6 +1,7 @@
 #ifndef FW_LOGGER_HPP
 #define FW_LOGGER_HPP
 #pragma once
+#include <condition_variable>
 #include "util.hpp"
 
 namespace logging
@@ -40,7 +41,11 @@ namespace logging
         std::deque<LogEntry>     _recentEntries {};
         std::vector<LogCallback> _callbacks {};
 
-        std::mutex _mutex {};
+        std::mutex              _mutex {};
+        std::condition_variable _flushCondition {};
+        std::thread             _flushThread {};
+        bool                    _flushStopping = false;
+        bool                    _dirty {};
 
     public:
         static Logger* instance();

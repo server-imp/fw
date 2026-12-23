@@ -142,6 +142,16 @@ memory::Pattern& memory::Pattern::callback(const Callback& callback)
 
 bool memory::Pattern::resolve(const Range& range, Handle& result)
 {
+    return resolve(&range, 1, result);
+}
+
+bool memory::Pattern::resolve(const std::vector<Range>& ranges, Handle& result)
+{
+    return resolve(ranges.data(), ranges.size(), result);
+}
+
+bool memory::Pattern::resolve(const Range* ranges, const size_t count, Handle& result)
+{
     LOG_INFO("Resolving pattern: \"{}\"", _name.c_str());
 
     if (_resolved)
@@ -154,11 +164,20 @@ bool memory::Pattern::resolve(const Range& range, Handle& result)
     Handle pointer {};
     for (size_t i = 0; i < _data.size(); ++i)
     {
-        if (!Scanner::findPattern(range, _data[i], _mask[i], pointer))
+        auto found = false;
+        for (size_t r = 0; r < count; ++r)
         {
-            continue;
+            if (Scanner::findPattern(ranges[r], _data[i], _mask[i], pointer))
+            {
+                found = true;
+                break;
+            }
         }
-        break;
+
+        if (found)
+        {
+            break;
+        }
     }
 
     if (pointer.null())

@@ -1,4 +1,6 @@
 #include "module.hpp"
+#include <Zydis/Zydis.h>
+#include <psapi.h>
 
 #include "bitset.hpp"
 #include "logger.hpp"
@@ -263,157 +265,379 @@ void memory::Module::initRipRelativeIndex()
 
     auto start = std::chrono::high_resolution_clock::now();
 
-    ZydisDecoder decoder;
-    ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
-
-    std::deque work(entries.begin(), entries.end());
-    BitSet     visited(this->size());
-
-    while (!work.empty())
+    struct WorkerOutput
     {
-        const auto range = work.front();
-        work.pop_front();
+        alignas(64) std::vector<RefData> instructions {};
+    };
 
-        if (!this->contains(range.start()))
+    auto process = [&]<typename ClaimFn>(std::vector<Range>&&  initialWork,
+                                         const bool            followTargets,
+                                         ClaimFn&&             claim,
+                                         std::vector<RefData>& found,
+                                         std::vector<Range>&   discovered,
+                                         const size_t          reserveHint)
+    {
+        if (reserveHint > 0)
         {
-            continue;
+            found.reserve(reserveHint);
         }
 
-        auto address   = range.start();
-        auto rva       = address.sub(_start);
-        auto remaining = range.size() == 0 ? this->end().sub(address).raw() : range.end().sub(address).raw();
+        ZydisDecoder decoder;
+        ZydisDecoderInit(&decoder, ZYDIS_MACHINE_MODE_LONG_64, ZYDIS_STACK_WIDTH_64);
 
-        while (remaining > 0)
+        auto   work      = std::move(initialWork);
+        size_t workIndex = 0;
+
+        while (workIndex < work.size())
         {
-            if (!visited.claim(rva.raw()))
+            const auto range = work[workIndex++];
+
+            if (!this->contains(range.start()))
             {
-                if (range.size() > 0)
+                continue;
+            }
+
+            auto address   = range.start();
+            auto rva       = address.sub(_start);
+            auto remaining = range.size() == 0 ? this->end().sub(address).raw() : range.end().sub(address).raw();
+
+            while (remaining > 0)
+            {
+                if (!claim(rva.raw()))
                 {
-                    if (!visited.claim(rva.raw()))
+                    if (range.size() > 0)
                     {
                         address = address.add(1);
                         rva     = rva.add(1);
                         remaining--;
                         continue;
                     }
+                    break;
                 }
-                break;
-            }
 
-            ZydisDecodedInstruction instruction;
-            ZydisDecoderContext     context;
-            size_t                  length = range.size() == 0
-                                               ? ZYDIS_MAX_INSTRUCTION_LENGTH
-                                               : std::min(static_cast<uintptr_t>(ZYDIS_MAX_INSTRUCTION_LENGTH), remaining);
+                ZydisDecodedInstruction instruction;
+                ZydisDecoderContext     context;
+                size_t length = range.size() == 0
+                                  ? ZYDIS_MAX_INSTRUCTION_LENGTH
+                                  : std::min(static_cast<uintptr_t>(ZYDIS_MAX_INSTRUCTION_LENGTH), remaining);
 
-            if (!ZYAN_SUCCESS(
-                    ZydisDecoderDecodeInstruction(&decoder, &context, address.to_ptr<void*>(), length, &instruction)))
-            {
-                break;
-            }
-
-            if (instruction.length == 0)
-            {
-                break;
-            }
-
-            ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
-
-            bool operandsDecoded = ZYAN_SUCCESS(
-                ZydisDecoderDecodeOperands(&decoder, &context, &instruction, operands, instruction.operand_count));
-
-            if (operandsDecoded)
-            {
-                for (size_t i = 0; i < instruction.operand_count; ++i)
+                if (!ZYAN_SUCCESS(ZydisDecoderDecodeInstruction(
+                        &decoder, &context, address.to_ptr<void*>(), length, &instruction)))
                 {
-                    const auto& op = operands[i];
-
-                    if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || op.mem.base != ZYDIS_REGISTER_RIP)
-                    {
-                        continue;
-                    }
-
-                    bool read  = op.actions & ZYDIS_OPERAND_ACTION_MASK_READ;
-                    bool write = op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE;
-
-                    RefData::Type type {};
-                    if (read && write)
-                    {
-                        type = RefData::Type::ReadWrite;
-                    }
-                    else if (read)
-                    {
-                        type = RefData::Type::Read;
-                    }
-                    else if (write)
-                    {
-                        type = RefData::Type::Write;
-                    }
-                    else
-                    {
-                        type = RefData::Type::Address;
-                    }
-
-                    _ripRelativeInstructions.emplace(
-                        address,
-                        instruction.length,
-                        type,
-                        address.add(static_cast<ptrdiff_t>(instruction.length) + op.mem.disp.value));
+                    break;
                 }
-            }
 
-            const bool isLoop =
-                instruction.mnemonic == ZYDIS_MNEMONIC_LOOP || instruction.mnemonic == ZYDIS_MNEMONIC_LOOPE
-                || instruction.mnemonic == ZYDIS_MNEMONIC_LOOPNE || instruction.mnemonic == ZYDIS_MNEMONIC_JCXZ
-                || instruction.mnemonic == ZYDIS_MNEMONIC_JECXZ || instruction.mnemonic == ZYDIS_MNEMONIC_JRCXZ;
-
-            const bool isControlFlow = instruction.meta.category == ZYDIS_CATEGORY_CALL
-                                    || instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR
-                                    || instruction.meta.category == ZYDIS_CATEGORY_COND_BR || isLoop;
-
-            if (isControlFlow)
-            {
-                for (size_t i = 0; i < instruction.operand_count; i++)
+                if (instruction.length == 0)
                 {
-                    const auto& op = operands[i];
+                    break;
+                }
 
-                    if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && op.imm.is_relative)
+                const bool isLoop =
+                    instruction.mnemonic == ZYDIS_MNEMONIC_LOOP || instruction.mnemonic == ZYDIS_MNEMONIC_LOOPE
+                    || instruction.mnemonic == ZYDIS_MNEMONIC_LOOPNE || instruction.mnemonic == ZYDIS_MNEMONIC_JCXZ
+                    || instruction.mnemonic == ZYDIS_MNEMONIC_JECXZ || instruction.mnemonic == ZYDIS_MNEMONIC_JRCXZ;
+
+                const bool isControlFlow = instruction.meta.category == ZYDIS_CATEGORY_CALL
+                                        || instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR
+                                        || instruction.meta.category == ZYDIS_CATEGORY_COND_BR || isLoop;
+
+                const bool hasModrm           = (instruction.attributes & ZYDIS_ATTRIB_HAS_MODRM) != 0;
+                const bool mayHaveRipRelative = hasModrm && instruction.address_width == 64
+                                             && instruction.raw.modrm.mod == 0 && instruction.raw.modrm.rm == 5;
+
+                ZydisDecodedOperand operands[ZYDIS_MAX_OPERAND_COUNT];
+                bool                operandsDecoded = false;
+
+                // Operand decoding is comparatively expensive, so only do it when
+                // the instruction can affect control flow or contains a RIP-relative operand.
+                if (isControlFlow || mayHaveRipRelative)
+                {
+                    operandsDecoded = ZYAN_SUCCESS(ZydisDecoderDecodeOperands(
+                        &decoder, &context, &instruction, operands, instruction.operand_count));
+                }
+
+                if (operandsDecoded)
+                {
+                    for (size_t i = 0; i < instruction.operand_count; ++i)
                     {
-                        auto target = address.add(static_cast<int64_t>(instruction.length) + op.imm.value.s);
+                        const auto& op = operands[i];
 
-                        if (this->contains(target))
-                        {
-                            work.emplace_back(target, 0);
-                        }
-
-                        continue;
-                    }
-
-                    if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.base == ZYDIS_REGISTER_RIP
-                        && (instruction.meta.category == ZYDIS_CATEGORY_CALL
-                            || instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR))
-                    {
-                        auto pointerAddress = address.add(static_cast<int64_t>(instruction.length) + op.mem.disp.value);
-
-                        if (!this->contains(pointerAddress))
+                        if (op.type != ZYDIS_OPERAND_TYPE_MEMORY || op.mem.base != ZYDIS_REGISTER_RIP)
                         {
                             continue;
                         }
 
-                        auto target = pointerAddress.deref<uintptr_t>();
+                        bool read  = op.actions & ZYDIS_OPERAND_ACTION_MASK_READ;
+                        bool write = op.actions & ZYDIS_OPERAND_ACTION_MASK_WRITE;
 
-                        if (this->contains(target))
+                        RefData::Type type {};
+                        if (read && write)
                         {
-                            work.emplace_back(target, 0);
+                            type = RefData::Type::ReadWrite;
+                        }
+                        else if (read)
+                        {
+                            type = RefData::Type::Read;
+                        }
+                        else if (write)
+                        {
+                            type = RefData::Type::Write;
+                        }
+                        else
+                        {
+                            type = RefData::Type::Address;
+                        }
+
+                        found.emplace_back(address,
+                                           instruction.length,
+                                           type,
+                                           address.add(static_cast<ptrdiff_t>(instruction.length) + op.mem.disp.value));
+                    }
+                }
+
+                if (isControlFlow && operandsDecoded)
+                {
+                    for (size_t i = 0; i < instruction.operand_count; i++)
+                    {
+                        const auto& op = operands[i];
+
+                        if (op.type == ZYDIS_OPERAND_TYPE_IMMEDIATE && op.imm.is_relative)
+                        {
+                            auto target = address.add(static_cast<int64_t>(instruction.length) + op.imm.value.s);
+
+                            if (this->contains(target))
+                            {
+                                if (followTargets)
+                                {
+                                    work.emplace_back(target, 0);
+                                }
+                                else
+                                {
+                                    discovered.emplace_back(target, 0);
+                                }
+                            }
+
+                            continue;
+                        }
+
+                        if (op.type == ZYDIS_OPERAND_TYPE_MEMORY && op.mem.base == ZYDIS_REGISTER_RIP
+                            && (instruction.meta.category == ZYDIS_CATEGORY_CALL
+                                || instruction.meta.category == ZYDIS_CATEGORY_UNCOND_BR))
+                        {
+                            auto pointerAddress =
+                                address.add(static_cast<int64_t>(instruction.length) + op.mem.disp.value);
+
+                            if (!this->contains(pointerAddress))
+                            {
+                                continue;
+                            }
+
+                            auto target = pointerAddress.deref<uintptr_t>();
+
+                            if (this->contains(target))
+                            {
+                                if (followTargets)
+                                {
+                                    work.emplace_back(target, 0);
+                                }
+                                else
+                                {
+                                    discovered.emplace_back(target, 0);
+                                }
+                            }
                         }
                     }
                 }
-            }
 
-            address = address.add(instruction.length);
-            rva     = rva.add(instruction.length);
-            remaining -= instruction.length;
+                address = address.add(instruction.length);
+                rva     = rva.add(instruction.length);
+                remaining -= instruction.length;
+            }
         }
+    };
+
+    const auto estimate = std::max<size_t>(1024, this->size() / 128);
+    const auto concurrency =
+        std::clamp<size_t>(std::thread::hardware_concurrency() == 0 ? 1 : std::thread::hardware_concurrency(), 1, 8);
+
+    // Decode all exact function ranges first, then follow branch targets (including
+    // targets skipped by the linear decode inside those ranges). This preserves full
+    // coverage while allowing the bulk of the work to run in parallel.
+    std::vector<Range> sizedEntries {};
+    std::vector<Range> unsizedEntries {};
+    sizedEntries.reserve(entries.size());
+    for (const auto& entry : entries)
+    {
+        if (entry.size() > 0)
+        {
+            sizedEntries.push_back(entry);
+        }
+        else
+        {
+            unsizedEntries.push_back(entry);
+        }
+    }
+
+    bool hasOverlappingSizedEntries = false;
+    for (size_t i = 1; i < sizedEntries.size(); ++i)
+    {
+        if (sizedEntries[i].start().raw() < sizedEntries[i - 1].end().raw())
+        {
+            hasOverlappingSizedEntries = true;
+            break;
+        }
+    }
+
+    const auto workerCount =
+        hasOverlappingSizedEntries ? 1 : std::min(concurrency, std::max<size_t>(1, sizedEntries.size()));
+    std::vector<WorkerOutput> outputs(workerCount);
+
+    auto makeSlice = [](const std::vector<Range>& source, const size_t begin, const size_t end)
+    {
+        std::vector<Range> result {};
+        result.reserve(end - begin);
+        for (size_t i = begin; i < end; ++i)
+        {
+            result.push_back(source[i]);
+        }
+        return result;
+    };
+
+    auto runWorkers = [&](auto&& fn)
+    {
+        std::vector<std::thread> threads {};
+        threads.reserve(workerCount - 1);
+        for (size_t i = 1; i < workerCount; ++i)
+        {
+            threads.emplace_back(fn, i);
+        }
+        fn(0);
+        for (auto& thread : threads)
+        {
+            thread.join();
+        }
+    };
+
+    if (workerCount == 1)
+    {
+        BitSet visited(this->size());
+        auto   claim = [&](const size_t index)
+        {
+            return visited.claim(index);
+        };
+
+        std::vector<Range> deferred {};
+        process(
+            makeSlice(sizedEntries, 0, sizedEntries.size()), false, claim, outputs[0].instructions, deferred, estimate);
+
+        std::vector<Range>            phase2 {};
+        std::unordered_set<uintptr_t> seenStarts {};
+        phase2.reserve(unsizedEntries.size() + deferred.size());
+        seenStarts.reserve(unsizedEntries.size() + deferred.size());
+        auto appendPhase2 = [&](const Range& range)
+        {
+            if (seenStarts.emplace(range.start().raw()).second)
+            {
+                phase2.push_back(range);
+            }
+        };
+        for (const auto& range : unsizedEntries)
+        {
+            appendPhase2(range);
+        }
+        for (const auto& range : deferred)
+        {
+            appendPhase2(range);
+        }
+
+        if (!phase2.empty())
+        {
+            std::vector<Range> ignored {};
+            process(std::move(phase2), true, claim, outputs[0].instructions, ignored, estimate);
+        }
+    }
+    else
+    {
+        const auto wordCount = (this->size() + 63) >> 6;
+        auto       visited   = std::make_unique<std::atomic<uint64_t>[]>(wordCount);
+        for (size_t i = 0; i < wordCount; ++i)
+        {
+            visited[i].store(0, std::memory_order_relaxed);
+        }
+
+        auto claim = [&](const size_t index)
+        {
+            const auto mask = uint64_t {1} << (index & 63);
+            const auto prev = visited[index >> 6].fetch_or(mask, std::memory_order_relaxed);
+            return (prev & mask) == 0;
+        };
+
+        std::vector<std::vector<Range>> deferred(workerCount);
+        const auto                      reserveHint = std::max<size_t>(1, estimate / workerCount);
+
+        runWorkers(
+            [&](const size_t workerIndex)
+            {
+                const auto beginIndex = sizedEntries.size() * workerIndex / workerCount;
+                const auto endIndex   = sizedEntries.size() * (workerIndex + 1) / workerCount;
+
+                process(makeSlice(sizedEntries, beginIndex, endIndex),
+                        false,
+                        claim,
+                        outputs[workerIndex].instructions,
+                        deferred[workerIndex],
+                        reserveHint);
+            });
+
+        std::vector<Range>            phase2 {};
+        std::unordered_set<uintptr_t> seenStarts {};
+        size_t                        deferredCount = 0;
+        for (const auto& list : deferred)
+        {
+            deferredCount += list.size();
+        }
+        phase2.reserve(unsizedEntries.size() + deferredCount);
+        seenStarts.reserve(unsizedEntries.size() + deferredCount);
+        auto appendPhase2 = [&](const Range& range)
+        {
+            if (seenStarts.emplace(range.start().raw()).second)
+            {
+                phase2.push_back(range);
+            }
+        };
+        for (const auto& range : unsizedEntries)
+        {
+            appendPhase2(range);
+        }
+        for (const auto& list : deferred)
+        {
+            for (const auto& range : list)
+            {
+                appendPhase2(range);
+            }
+        }
+        deferred.clear();
+        deferred.shrink_to_fit();
+
+        if (!phase2.empty())
+        {
+            std::vector<Range> ignored {};
+            process(std::move(phase2), true, claim, outputs[0].instructions, ignored, reserveHint);
+        }
+    }
+
+    size_t total = 0;
+    for (const auto& output : outputs)
+    {
+        total += output.instructions.size();
+    }
+
+    _ripRelativeInstructions.clear();
+    _ripRelativeInstructions.reserve(std::max(estimate, total));
+    for (const auto& output : outputs)
+    {
+        _ripRelativeInstructions.insert(
+            _ripRelativeInstructions.end(), output.instructions.begin(), output.instructions.end());
     }
 
     _ripRelativeInitialized = true;
@@ -439,8 +663,8 @@ void memory::Module::initRefStrings()
     };
     std::unordered_map<uintptr_t, RefType> refState {};
 
-    const auto instructions = ripRelativeInstructions();
-    const auto start        = std::chrono::high_resolution_clock::now();
+    const auto& instructions = ripRelativeInstructions();
+    const auto  start        = std::chrono::high_resolution_clock::now();
 
     for (const auto& data : instructions)
     {
@@ -799,7 +1023,7 @@ const std::vector<memory::Range>& memory::Module::entryPoints()
     return _entryPoints;
 }
 
-const std::unordered_set<memory::RefData, memory::RefDataHash>& memory::Module::ripRelativeInstructions()
+const std::vector<memory::RefData>& memory::Module::ripRelativeInstructions()
 {
     if (!_ripRelativeInitialized)
     {

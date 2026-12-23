@@ -64,8 +64,8 @@ namespace memory
         bool               _entryPointsInitialized {};
         std::vector<Range> _entryPoints {};
 
-        bool                                     _ripRelativeInitialized {};
-        std::unordered_set<RefData, RefDataHash> _ripRelativeInstructions {};
+        bool                 _ripRelativeInitialized {};
+        std::vector<RefData> _ripRelativeInstructions {};
 
         bool                                                _refStringsInitialized {};
         std::unordered_map<uintptr_t, std::vector<RefData>> _refStringsAscii {};
@@ -112,7 +112,7 @@ namespace memory
 
         [[nodiscard]] const std::vector<Range>& entryPoints();
 
-        const std::unordered_set<RefData, RefDataHash>& ripRelativeInstructions();
+        const std::vector<RefData>& ripRelativeInstructions();
 
         const std::unordered_map<uintptr_t, std::vector<RefData>>& refStringsAscii();
 

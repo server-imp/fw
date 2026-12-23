@@ -70,6 +70,11 @@ namespace memory
         Pattern& callback(const Callback& callback);
 
         bool resolve(const Range& range, Handle& result);
+
+        bool resolve(const std::vector<Range>& ranges, Handle& result);
+
+    private:
+        bool resolve(const Range* ranges, size_t count, Handle& result);
     };
 } // namespace memory
 

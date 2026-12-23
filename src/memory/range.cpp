@@ -1,4 +1,5 @@
 #include "range.hpp"
+#include <psapi.h>
 
 memory::Range::Range(const char* moduleName)
 {

@@ -1,5 +1,6 @@
 #include <utility>
 
+#include <MinHook.h>
 #include "hook.hpp"
 
 #include "../logger.hpp"
