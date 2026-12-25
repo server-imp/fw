@@ -2,20 +2,20 @@
 #define FW_HOOK_HPP
 #pragma once
 
+#include <chrono>
 #include "pch.hpp"
 #include "toggleable.hpp"
-#include <chrono>
 
 namespace memory
 {
     class Hook : public Toggleable
     {
     protected:
-        void*                 _target {};
-        void*                 _original {};
-        void*                 _ownFunction {};
-        std::atomic_uint32_t  _inFlight {};
-        std::atomic_bool      _stopping {};
+        void*                _target {};
+        void*                _original {};
+        void*                _ownFunction {};
+        std::atomic_uint32_t _inFlight {};
+        std::atomic_bool     _stopping {};
 
         Hook(std::string name, void* target, void* original, void* ownFunction);
 
