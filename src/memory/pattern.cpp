@@ -255,6 +255,6 @@ bool memory::Pattern::resolve(const Range* ranges, const size_t count, Handle& r
     result    = _result;
     _resolved = true;
 
-    LOG_INFO("Resolved \"{}\" => {}", _name, _result.formatted());
+    LOG_INFO("Resolved \"{}\"", _name);
     return true;
 }
