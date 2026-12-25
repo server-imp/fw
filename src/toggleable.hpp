@@ -1,11 +1,18 @@
 #ifndef FW_TOGGLEABLE_HPP
 #define FW_TOGGLEABLE_HPP
 
+#include <atomic>
+#include <mutex>
+
 class Toggleable
 {
 private:
-    std::string _name {};
-    bool        _enabled {};
+    std::string      _name {};
+    std::atomic_bool _enabled {};
+    std::mutex       _mutex {};
+
+    bool enableLocked();
+    bool disableLocked();
 
 protected:
     explicit Toggleable(std::string name);

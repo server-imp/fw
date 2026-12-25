@@ -47,41 +47,24 @@ bool memory::hooks::D3D11::internalEnable()
         return false;
     }
 
+    _stopping.store(false, std::memory_order_release);
     return true;
 }
 
 bool memory::hooks::D3D11::internalDisable()
 {
+    _stopping.store(true, std::memory_order_release);
     _shuttingDown.store(true, std::memory_order_release);
-
-    auto waitForInFlight = [](const std::atomic_uint32_t& counter, const char* name)
-    {
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
-        while (counter.load(std::memory_order_acquire) != 0 && std::chrono::steady_clock::now() < deadline)
-        {
-            std::this_thread::sleep_for(std::chrono::milliseconds(1));
-        }
-
-        if (counter.load(std::memory_order_acquire) != 0)
-        {
-            LOG_WARN("Timed out waiting for {} hook to finish", name);
-            return false;
-        }
-
-        return true;
-    };
 
     bool drained = true;
 
     if (_hkPresent && _hkPresent->enabled())
     {
-        _hkPresent->disable();
-        drained &= waitForInFlight(_presentInFlight, "D3D11Present");
+        drained &= _hkPresent->disable();
     }
     if (_hkResizeBuffers && _hkResizeBuffers->enabled())
     {
-        _hkResizeBuffers->disable();
-        drained &= waitForInFlight(_resizeBuffersInFlight, "D3D11ResizeBuffers");
+        drained &= _hkResizeBuffers->disable();
     }
 
     if (_cbShutdown)
@@ -103,7 +86,7 @@ bool memory::hooks::D3D11::internalDisable()
         safeRelease(_pDevice);
     }
 
-    return true;
+    return drained;
 }
 
 memory::hooks::D3D11::~D3D11()
@@ -321,7 +304,7 @@ void memory::hooks::D3D11::destroyRenderTarget()
 
 HRESULT memory::hooks::D3D11::internalPresent(IDXGISwapChain* swapChain, const UINT syncInterval, const UINT flags)
 {
-    HookScope scope(_presentInFlight);
+    HookScope scope(*_hkPresent);
 
     if (_shuttingDown.load(std::memory_order_acquire))
     {
@@ -370,7 +353,7 @@ HRESULT memory::hooks::D3D11::internalResizeBuffers(IDXGISwapChain*   swapChain,
                                                     const DXGI_FORMAT newFormat,
                                                     const UINT        swapChainFlags)
 {
-    HookScope scope(_resizeBuffersInFlight);
+    HookScope scope(*_hkResizeBuffers);
 
     if (_shuttingDown.load(std::memory_order_acquire))
     {

@@ -42,9 +42,6 @@ namespace memory
                   const std::function<bool(D3D11*)>&       cbStarted,
                   const std::function<void(D3D11*)>&       cbShutdown);
 
-            std::atomic_uint32_t _presentInFlight {};
-            std::atomic_uint32_t _resizeBuffersInFlight {};
-
         protected:
             bool internalEnable() override;
             bool internalDisable() override;

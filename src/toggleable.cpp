@@ -10,14 +10,32 @@ const std::string& Toggleable::name() const
 
 bool Toggleable::enabled() const
 {
-    return _enabled;
+    return _enabled.load(std::memory_order_acquire);
 }
 
 bool Toggleable::enable()
 {
+    std::lock_guard lock(_mutex);
+    return enableLocked();
+}
+
+bool Toggleable::disable()
+{
+    std::lock_guard lock(_mutex);
+    return disableLocked();
+}
+
+bool Toggleable::toggle()
+{
+    std::lock_guard lock(_mutex);
+    return _enabled.load(std::memory_order_acquire) ? disableLocked() : enableLocked();
+}
+
+bool Toggleable::enableLocked()
+{
     LOG_INFO("Enabling \"{}\"", _name);
 
-    if (_enabled)
+    if (_enabled.load(std::memory_order_acquire))
     {
         LOG_WARN("Already enabled");
         return true;
@@ -29,16 +47,16 @@ bool Toggleable::enable()
         return false;
     }
 
-    _enabled = true;
+    _enabled.store(true, std::memory_order_release);
     LOG_INFO("Enabled \"{}\"", _name);
     return true;
 }
 
-bool Toggleable::disable()
+bool Toggleable::disableLocked()
 {
     LOG_INFO("Disabling \"{}\"", _name);
 
-    if (!_enabled)
+    if (!_enabled.load(std::memory_order_acquire))
     {
         LOG_WARN("Already disabled");
         return true;
@@ -50,12 +68,7 @@ bool Toggleable::disable()
         return false;
     }
 
-    _enabled = false;
+    _enabled.store(false, std::memory_order_release);
     LOG_INFO("Disabled \"{}\"", _name);
     return true;
-}
-
-bool Toggleable::toggle()
-{
-    return _enabled ? disable() : enable();
 }

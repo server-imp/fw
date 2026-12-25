@@ -1,14 +1,23 @@
 #include "wndproc.hpp"
+#include "logger.hpp"
+
+namespace
+{
+    std::mutex wndProcInstanceMutex;
+}
 
 memory::hooks::WndProc* memory::hooks::WndProc::_instance {};
 
 bool memory::hooks::WndProc::internalEnable()
 {
+    std::lock_guard lock(wndProcInstanceMutex);
+    _stopping.store(false, std::memory_order_release);
     _originalWndProc =
         reinterpret_cast<WNDPROC>(SetWindowLongPtr(_hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(wndProc)));
 
     if (!_originalWndProc)
     {
+        _stopping.store(true, std::memory_order_release);
         return false;
     }
 
@@ -17,24 +26,35 @@ bool memory::hooks::WndProc::internalEnable()
 
 bool memory::hooks::WndProc::internalDisable()
 {
-    SetWindowLongPtr(_hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(_originalWndProc));
+    {
+        std::lock_guard lock(wndProcInstanceMutex);
+        _stopping.store(true, std::memory_order_release);
 
-    return true;
+        SetWindowLongPtr(_hWnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(_originalWndProc));
+    }
+
+    return waitForInFlight();
 }
 
 memory::hooks::WndProc::WndProc(HWND hWnd) : Hook("WndProc Hook", nullptr, nullptr, nullptr)
 {
+    std::lock_guard lock(wndProcInstanceMutex);
     _instance = this;
     _hWnd     = hWnd;
 }
 
 memory::hooks::WndProc::~WndProc()
 {
-    if (enabled())
+    if (enabled() && !disable())
     {
-        disable();
+        LOG_WARN("WndProc hook could not be drained during destruction");
     }
-    _instance = nullptr;
+
+    std::lock_guard lock(wndProcInstanceMutex);
+    if (_instance == this)
+    {
+        _instance = nullptr;
+    }
 }
 
 void memory::hooks::WndProc::addCallback(const std::function<uintptr_t(HWND, UINT, WPARAM, LPARAM)>& callback)
@@ -66,10 +86,32 @@ memory::hooks::WndProc::internalWndProc(HWND hWnd, const UINT msg, const WPARAM 
 
 LRESULT memory::hooks::WndProc::wndProc(HWND hWnd, const UINT msg, const WPARAM wParam, const LPARAM lParam)
 {
-    if (!_instance)
+    WndProc*                 instance {};
+    WNDPROC                  original {};
+    std::optional<HookScope> scope {};
+
     {
-        return 0;
+        std::lock_guard lock(wndProcInstanceMutex);
+        instance = _instance;
+        if (!instance)
+        {
+            return 0;
+        }
+
+        if (instance->stopping())
+        {
+            original = instance->_originalWndProc;
+        }
+        else
+        {
+            scope.emplace(*instance);
+        }
     }
 
-    return _instance->internalWndProc(hWnd, msg, wParam, lParam);
+    if (!scope)
+    {
+        return original ? CallWindowProc(original, hWnd, msg, wParam, lParam) : 0;
+    }
+
+    return instance->internalWndProc(hWnd, msg, wParam, lParam);
 }
