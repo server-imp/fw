@@ -15,6 +15,8 @@ namespace memory
             bool     valid {};
         };
 
+        // The game and render threads validate concurrently.
+        std::mutex                                _mutex {};
         uint64_t                                  _currentTick {};
         uint32_t                                  _cacheDurationMs {};
         std::unordered_map<uintptr_t, CacheEntry> _cache {};

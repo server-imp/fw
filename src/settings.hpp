@@ -75,6 +75,15 @@ namespace fw
         std::vector<SettingVariant>            _settings {};
         std::vector<std::unique_ptr<Settings>> _children {};
 
+        // Removed children. Other threads may still hold a reference, so they are kept until the
+        // owner is destroyed.
+        std::vector<std::unique_ptr<Settings>> _retiredChildren {};
+
+        // Guard _children/_retiredChildren and _name. Leaf locks: nothing else may be locked while
+        // holding one of them.
+        mutable std::mutex _childrenMutex {};
+        mutable std::mutex _nameMutex {};
+
         std::mutex            _mutex {};
         bool                  _needSave = false;
         bool                  _loaded   = false;
@@ -98,9 +107,16 @@ namespace fw
             static_assert(std::is_base_of_v<Settings, T>, "Child must derive from Settings");
             auto ptr = std::make_unique<T>(std::forward<Args>(args)...);
             T&   ref = *ptr;
-            _children.emplace_back(std::move(ptr));
+            appendChild(std::move(ptr));
             return ref;
         }
+
+        void appendChild(std::unique_ptr<Settings> child);
+
+        // Removes the child from the list, references to it stay valid.
+        bool retireChild(const std::string& name);
+
+        [[nodiscard]] std::vector<Settings*> childPointers() const;
 
         virtual std::unique_ptr<Settings> createChild(const std::string& name)
         {
@@ -120,10 +136,14 @@ namespace fw
 
         [[nodiscard]] bool loaded() const;
 
-        [[nodiscard]] const std::string&        name() const;
-        void                                    setName(const std::string& name);
-        std::vector<SettingVariant>&            settings();
-        std::vector<std::unique_ptr<Settings>>& children();
+        [[nodiscard]] std::string    name() const;
+        void                         setName(const std::string& name);
+        std::vector<SettingVariant>& settings();
+
+        [[nodiscard]] size_t                   childCount() const;
+        // Returns an empty string if the index is out of range.
+        [[nodiscard]] std::string              childName(size_t index) const;
+        [[nodiscard]] std::vector<std::string> childNames() const;
     };
 
     template<typename T>

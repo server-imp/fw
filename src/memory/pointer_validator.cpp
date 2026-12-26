@@ -51,6 +51,7 @@ memory::PointerValidator::PointerValidator()
 
 void memory::PointerValidator::updateTick()
 {
+    std::lock_guard lock(_mutex);
     _currentTick = GetTickCount64();
 }
 
@@ -60,6 +61,8 @@ bool memory::PointerValidator::validate(uintptr_t pointer)
     {
         return false;
     }
+
+    std::lock_guard lock(_mutex);
 
     const auto alignedPointer = pointer & ~(_pageSize - 1);
     if (const auto it = _cache.find(alignedPointer); it != _cache.end())
@@ -80,6 +83,7 @@ bool memory::PointerValidator::validate(void* pointer)
 
 void memory::PointerValidator::clearCache()
 {
+    std::lock_guard lock(_mutex);
     _cache.clear();
 }
 

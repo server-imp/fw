@@ -9,9 +9,9 @@ nlohmann::ordered_json fw::Settings::serialize() const
 {
     nlohmann::ordered_json json;
 
-    if (!_name.empty())
+    if (const auto ownName = name(); !ownName.empty())
     {
-        json["name"] = _name;
+        json["name"] = ownName;
     }
 
     for (const auto& setting : _settings)
@@ -24,13 +24,14 @@ nlohmann::ordered_json fw::Settings::serialize() const
             setting);
     }
 
-    if (_children.empty())
+    const auto children = childPointers();
+    if (children.empty())
     {
         return json;
     }
 
     json["children"] = nlohmann::json::array();
-    for (const auto& child : _children)
+    for (const auto* child : children)
     {
         auto j = child->serialize();
         json["children"].push_back(j);
@@ -66,14 +67,15 @@ void fw::Settings::deserialize(const nlohmann::ordered_json& json)
 
     auto updateExistingChild = [&](const std::string& name, const nlohmann::ordered_json& json)
     {
-        for (const auto& child : _children)
+        for (auto* child : childPointers())
         {
-            if (child->_name.empty())
+            const auto childName = child->name();
+            if (childName.empty())
             {
                 continue;
             }
 
-            if (util::equalsIgnoreCase(child->_name, name))
+            if (util::equalsIgnoreCase(childName, name))
             {
                 child->deserialize(json);
                 return true;
@@ -97,7 +99,7 @@ void fw::Settings::deserialize(const nlohmann::ordered_json& json)
             {
                 auto child = createChild(childJson.value("name", ""));
                 child->deserialize(childJson);
-                _children.push_back(std::move(child));
+                appendChild(std::move(child));
             }
         }
     }
@@ -233,14 +235,18 @@ bool fw::Settings::loaded() const
     return _loaded;
 }
 
-const std::string& fw::Settings::name() const
+std::string fw::Settings::name() const
 {
+    std::lock_guard lock(_nameMutex);
     return _name;
 }
 
 void fw::Settings::setName(const std::string& name)
 {
-    _name = name;
+    {
+        std::lock_guard lock(_nameMutex);
+        _name = name;
+    }
     needSave();
 }
 
@@ -249,7 +255,64 @@ std::vector<fw::SettingVariant>& fw::Settings::settings()
     return _settings;
 }
 
-std::vector<std::unique_ptr<fw::Settings>>& fw::Settings::children()
+void fw::Settings::appendChild(std::unique_ptr<Settings> child)
 {
-    return _children;
+    std::lock_guard lock(_childrenMutex);
+    _children.push_back(std::move(child));
+}
+
+bool fw::Settings::retireChild(const std::string& name)
+{
+    for (const auto* child : childPointers())
+    {
+        if (child->name() != name)
+        {
+            continue;
+        }
+
+        std::lock_guard lock(_childrenMutex);
+        const auto      it = std::ranges::find(_children, child, &std::unique_ptr<Settings>::get);
+        if (it == _children.end())
+        {
+            return false;
+        }
+        _retiredChildren.push_back(std::move(*it));
+        _children.erase(it);
+        return true;
+    }
+    return false;
+}
+
+std::vector<fw::Settings*> fw::Settings::childPointers() const
+{
+    std::lock_guard        lock(_childrenMutex);
+    std::vector<Settings*> result;
+    result.reserve(_children.size());
+    for (const auto& child : _children)
+    {
+        result.push_back(child.get());
+    }
+    return result;
+}
+
+size_t fw::Settings::childCount() const
+{
+    std::lock_guard lock(_childrenMutex);
+    return _children.size();
+}
+
+std::string fw::Settings::childName(const size_t index) const
+{
+    const auto children = childPointers();
+    return index < children.size() ? children[index]->name() : std::string {};
+}
+
+std::vector<std::string> fw::Settings::childNames() const
+{
+    std::vector<std::string> result;
+    for (const auto* child : childPointers())
+    {
+        result.push_back(child->name());
+    }
+    return result;
 }
