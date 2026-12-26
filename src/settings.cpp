@@ -149,8 +149,8 @@ void fw::Settings::save(const bool force)
         return;
     }
 
-    std::ofstream ofs(_filePath, std::ios::trunc | std::ios::out);
-    ofs << serialize().dump(2);
+    // Replace invalid UTF-8 (e.g. in a profile name) instead of throwing.
+    util::writeFileAtomic(_filePath, serialize().dump(2, ' ', false, nlohmann::json::error_handler_t::replace));
 }
 
 void fw::Settings::load()
@@ -171,6 +171,7 @@ void fw::Settings::load()
     if (!ifs.is_open())
     {
         LOG_WARN("Failed to open settings file, re-saving current state");
+        util::backupFile(_filePath);
         lock.unlock();
         save(true);
         _loaded = true;
@@ -181,6 +182,8 @@ void fw::Settings::load()
     if (json.is_discarded() || !json.is_object() || json.empty() || json.is_null())
     {
         LOG_WARN("Failed to parse settings file, re-saving current state");
+        ifs.close();
+        util::backupFile(_filePath);
         lock.unlock();
         save(true);
         _loaded = true;
@@ -196,6 +199,8 @@ void fw::Settings::load()
     catch (const std::exception&)
     {
         LOG_WARN("Failed to deserialize settings, re-saving current state");
+        ifs.close();
+        util::backupFile(_filePath);
         lock.unlock();
         save(true);
         _loaded = true;

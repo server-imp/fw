@@ -106,6 +106,13 @@ namespace util
 
     void dbgbox(const char* fmt, ...);
 
+    // Writes to a temporary file first and then replaces the target, so that a crash or a full
+    // disk never leaves a truncated file behind. Creates the parent directory if necessary.
+    bool writeFileAtomic(const std::filesystem::path& path, const std::string& content);
+
+    // Copies an unreadable file to "<name>.bak" before it gets overwritten with defaults.
+    void backupFile(const std::filesystem::path& path);
+
     std::vector<std::string> getStartupArgs();
 
     std::string getStartupArgValue(const std::string& argName);

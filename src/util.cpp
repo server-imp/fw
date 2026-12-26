@@ -294,6 +294,64 @@ void util::dbgbox(const char* fmt, ...)
     MessageBoxA(nullptr, buffer, "Dbg", MB_OK);
 }
 
+bool util::writeFileAtomic(const std::filesystem::path& path, const std::string& content)
+{
+    std::error_code ec;
+    if (path.has_parent_path())
+    {
+        std::filesystem::create_directories(path.parent_path(), ec);
+    }
+
+    auto tempPath = path;
+    tempPath += ".tmp";
+
+    std::ofstream file(tempPath, std::ios::binary | std::ios::trunc);
+    if (!file.is_open())
+    {
+        LOG_ERR("Failed to open {} for writing", tempPath.string());
+        return false;
+    }
+
+    file << content;
+    file.close();
+    if (!file)
+    {
+        LOG_ERR("Failed to write {}", tempPath.string());
+        std::filesystem::remove(tempPath, ec);
+        return false;
+    }
+
+    if (!MoveFileExW(tempPath.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+    {
+        LOG_ERR("Failed to replace {} (error {})", path.string(), GetLastError());
+        std::filesystem::remove(tempPath, ec);
+        return false;
+    }
+
+    return true;
+}
+
+void util::backupFile(const std::filesystem::path& path)
+{
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec))
+    {
+        return;
+    }
+
+    auto backupPath = path;
+    backupPath += ".bak";
+
+    if (std::filesystem::copy_file(path, backupPath, std::filesystem::copy_options::overwrite_existing, ec))
+    {
+        LOG_WARN("Kept a copy of the unreadable file as {}", backupPath.string());
+    }
+    else
+    {
+        LOG_ERR("Failed to back up {}: {}", path.string(), ec.message());
+    }
+}
+
 std::vector<std::string> util::getStartupArgs()
 {
     auto    argc = 0;
