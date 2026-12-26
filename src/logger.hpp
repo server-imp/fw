@@ -159,4 +159,20 @@ namespace logging
                                          ##__VA_ARGS__);              \
     }
 
+// Logs the id of the calling thread on the first call, and again whenever it differs from the
+// previous call at the same place. Limited, in case a place alternates between threads.
+#define LOG_THREAD(what)                                                  \
+    do                                                                    \
+    {                                                                     \
+        static std::atomic<DWORD> lastThreadId {};                        \
+        static std::atomic_int    remaining {10};                         \
+        const DWORD               threadId = GetCurrentThreadId();        \
+        if (lastThreadId.exchange(threadId) != threadId && remaining > 0) \
+        {                                                                 \
+            --remaining;                                                  \
+            LOG_DBG("Thread of {}: {:X}", what, threadId);                \
+        }                                                                 \
+    }                                                                     \
+    while (false)
+
 #endif // FW_LOGGER_HPP
