@@ -8,6 +8,12 @@ bool memory::PointerValidator::probe(const uintptr_t pointer)
         return false;
     }
 
+    // Protect is only meaningful for committed pages, it is 0 for reserved ones.
+    if (mbi.State != MEM_COMMIT)
+    {
+        return false;
+    }
+
     if (const auto protect = mbi.Protect; protect & PAGE_NOACCESS || protect & PAGE_GUARD)
     {
         return false;
