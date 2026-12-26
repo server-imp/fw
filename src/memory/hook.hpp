@@ -64,6 +64,14 @@ namespace memory
         bool internalDisable() override;
     };
 
+    // Call after every hook that must be gone has been disabled. Waits until no HookScope is
+    // active and no other thread is executing code of the module containing moduleAddress.
+    // This covers the instructions of a detour before its HookScope is entered and after it is
+    // left, which in-flight counters alone cannot see. Returns false on timeout, in which case
+    // neither the trampolines nor the module may be freed.
+    bool waitForQuiescence(const void*               moduleAddress,
+                           std::chrono::milliseconds timeout = std::chrono::milliseconds(5000));
+
     struct HookScope
     {
         Hook& hook;

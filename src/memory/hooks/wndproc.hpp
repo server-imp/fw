@@ -10,9 +10,9 @@ namespace memory
         class WndProc final : public Hook
         {
         private:
-            static WndProc* _instance;
-            HWND            _hWnd {};
-            WNDPROC         _originalWndProc {};
+            static std::atomic<WndProc*> _instance;
+            HWND                         _hWnd {};
+            std::atomic<WNDPROC>         _originalWndProc {};
 
             std::vector<std::function<uintptr_t(HWND, UINT, WPARAM, LPARAM)>> _callbacks {};
 
@@ -23,6 +23,8 @@ namespace memory
         public:
             explicit WndProc(HWND hWnd);
 
+            // Must only be destroyed once no thread can be inside wndProc anymore,
+            // see memory::waitForQuiescence().
             ~WndProc() override;
 
             void addCallback(const std::function<uintptr_t(HWND, UINT, WPARAM, LPARAM)>& callback);

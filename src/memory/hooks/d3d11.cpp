@@ -22,7 +22,7 @@ memory::hooks::D3D11::D3D11(HWND                                     hWnd,
                             const std::function<void()>&             cbPresent,
                             const std::function<void(D3D11*, bool)>& cbResizeBuffers,
                             const std::function<bool(D3D11*)>&       cbStarted,
-                            const std::function<void(D3D11*)>&       cbShutdown)
+                            const std::function<bool(D3D11*)>&       cbShutdown)
     : Hook("D3D11 Hook", nullptr, nullptr, nullptr), _cbPresent(cbPresent), _cbResizeBuffers(cbResizeBuffers),
       _cbStarted(cbStarted), _cbShutdown(cbShutdown), _presentPtr(presentPtr), _resizeBuffersPtr(resizeBuffersPtr),
       _hWnd(hWnd)
@@ -36,6 +36,7 @@ memory::hooks::D3D11::D3D11(HWND                                     hWnd,
 bool memory::hooks::D3D11::internalEnable()
 {
     _shuttingDown = false;
+    _stopping     = false;
 
     if (!_hkPresent || !_hkPresent->enable())
     {
@@ -43,18 +44,26 @@ bool memory::hooks::D3D11::internalEnable()
     }
     if (!_hkResizeBuffers || !_hkResizeBuffers->enable())
     {
-        _hkPresent->disable();
+        // Present may already have run and started the overlay.
+        if (!teardown())
+        {
+            LOG_WARN("D3D11 hook could not be rolled back");
+        }
         return false;
     }
 
-    _stopping.store(false, std::memory_order_release);
     return true;
 }
 
 bool memory::hooks::D3D11::internalDisable()
 {
-    _stopping.store(true, std::memory_order_release);
-    _shuttingDown.store(true, std::memory_order_release);
+    return teardown();
+}
+
+bool memory::hooks::D3D11::teardown()
+{
+    _stopping.store(true);
+    _shuttingDown.store(true);
 
     bool drained = true;
 
@@ -67,26 +76,30 @@ bool memory::hooks::D3D11::internalDisable()
         drained &= _hkResizeBuffers->disable();
     }
 
-    if (_cbShutdown)
+    if (!drained)
     {
-        if (drained)
-        {
-            _cbShutdown(this);
-        }
-        else
-        {
-            LOG_WARN("Skipping D3D11 shutdown callback because a hook is still in flight");
-        }
+        LOG_WARN("Skipping D3D11 shutdown because a hook is still in flight");
+        return false;
     }
 
-    if (drained)
+    if (_started)
     {
-        destroyRenderTarget();
-        safeRelease(_pContext);
-        safeRelease(_pDevice);
+        if (_cbShutdown && !_cbShutdown(this))
+        {
+            return false;
+        }
+        _started = false;
     }
 
-    return drained;
+    destroyRenderTarget();
+    safeRelease(_pContext);
+    safeRelease(_pDevice);
+    return true;
+}
+
+bool memory::hooks::D3D11::inactive() const
+{
+    return !(_hkPresent && _hkPresent->enabled()) && !(_hkResizeBuffers && _hkResizeBuffers->enabled()) && !_started;
 }
 
 memory::hooks::D3D11::~D3D11()
@@ -124,7 +137,7 @@ memory::hooks::D3D11::create(const std::string&                       windowClas
                              const std::function<void()>&             cbPresent,
                              const std::function<void(D3D11*, bool)>& cbResizeBuffers,
                              const std::function<bool(D3D11*)>&       cbStarted,
-                             const std::function<void(D3D11*)>&       cbShutdown)
+                             const std::function<bool(D3D11*)>&       cbShutdown)
 {
     if (_instance)
     {
@@ -335,6 +348,8 @@ HRESULT memory::hooks::D3D11::internalPresent(IDXGISwapChain* swapChain, const U
             safeRelease(_pDevice);
             return _hkPresent->original<decltype(&present)>()(swapChain, syncInterval, flags);
         }
+
+        _started = true;
     }
 
     if (_cbPresent)
@@ -355,7 +370,8 @@ HRESULT memory::hooks::D3D11::internalResizeBuffers(IDXGISwapChain*   swapChain,
 {
     HookScope scope(*_hkResizeBuffers);
 
-    if (_shuttingDown.load(std::memory_order_acquire))
+    // Until the first Present has started the overlay there is nothing to recreate.
+    if (_shuttingDown.load(std::memory_order_acquire) || !_started)
     {
         return _hkResizeBuffers->original<decltype(&resizeBuffers)>()(
             swapChain, bufferCount, width, height, newFormat, swapChainFlags);

@@ -16,7 +16,7 @@ namespace memory
             std::function<void()>             _cbPresent {};
             std::function<void(D3D11*, bool)> _cbResizeBuffers {};
             std::function<bool(D3D11*)>       _cbStarted {};
-            std::function<void(D3D11*)>       _cbShutdown {};
+            std::function<bool(D3D11*)>       _cbShutdown {};
 
             std::optional<Detour> _hkPresent {};
             std::optional<Detour> _hkResizeBuffers {};
@@ -33,6 +33,7 @@ namespace memory
             std::mutex _mutex;
 
             std::atomic_bool _shuttingDown {};
+            std::atomic_bool _started {};
 
             D3D11(HWND                                     hWnd,
                   void*                                    presentPtr,
@@ -40,14 +41,21 @@ namespace memory
                   const std::function<void()>&             cbPresent,
                   const std::function<void(D3D11*, bool)>& cbResizeBuffers,
                   const std::function<bool(D3D11*)>&       cbStarted,
-                  const std::function<void(D3D11*)>&       cbShutdown);
+                  const std::function<bool(D3D11*)>&       cbShutdown);
 
         protected:
             bool internalEnable() override;
             bool internalDisable() override;
 
         public:
+            // Must only be destroyed once no thread can be inside the detours anymore,
+            // see memory::waitForQuiescence().
             ~D3D11() override;
+
+            // True if neither the detours nor anything created by the callbacks is left active.
+            // Can be false even if the hook is not enabled, when a failed enable could not be
+            // rolled back.
+            [[nodiscard]] bool inactive() const;
 
             [[nodiscard]] ID3D11Device* device() const;
 
@@ -63,12 +71,14 @@ namespace memory
                    const std::function<void()>&             cbPresent,
                    const std::function<void(D3D11*, bool)>& cbResizeBuffers,
                    const std::function<bool(D3D11*)>&       cbStarted,
-                   const std::function<void(D3D11*)>&       cbShutdown);
+                   const std::function<bool(D3D11*)>&       cbShutdown);
 
         private:
             bool createRenderTarget(IDXGISwapChain* swapChain);
 
             void destroyRenderTarget();
+
+            bool teardown();
 
             HRESULT internalPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags);
 
