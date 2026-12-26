@@ -47,6 +47,12 @@ namespace fw
         [[nodiscard]] T get() const;
         [[nodiscard]] T defaultValue() const;
 
+        // Copies only the value: does not validate, save or trigger the change callback.
+        void copyValueFrom(const Setting& other)
+        {
+            _value.store(other.get(), std::memory_order_relaxed);
+        }
+
         Setting& onChanged(const OnSettingChangedFn callback)
         {
             _onChanged = callback;
@@ -108,6 +114,9 @@ namespace fw
         void needSave();
         void save(bool force = false);
         void load();
+
+        // Copies the values of all settings that exist in both, without triggering callbacks.
+        void copyValuesFrom(const Settings& other);
 
         [[nodiscard]] bool loaded() const;
 

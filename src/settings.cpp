@@ -207,6 +207,27 @@ void fw::Settings::load()
     }
 }
 
+void fw::Settings::copyValuesFrom(const Settings& other)
+{
+    for (auto& setting : _settings)
+    {
+        std::visit(
+            [&other](auto& target)
+            {
+                for (const auto& candidate : other._settings)
+                {
+                    const auto* source = std::get_if<std::decay_t<decltype(target)>>(&candidate);
+                    if (source && (*source)->name() == target->name())
+                    {
+                        target->copyValueFrom(**source);
+                        return;
+                    }
+                }
+            },
+            setting);
+    }
+}
+
 bool fw::Settings::loaded() const
 {
     return _loaded;
